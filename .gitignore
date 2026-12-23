@@ -1,0 +1,9 @@
+build/
+__pycache__/
+*.py[cod]
+*.so
+*.mp4
+*.avi
+*.png
+*.json
+*.jsonl

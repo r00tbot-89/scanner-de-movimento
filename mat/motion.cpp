@@ -16,6 +16,8 @@
 
 namespace py = pybind11;
 
+namespace motion_mat {
+
 struct Ponto {
     int x;
     int y;
@@ -389,7 +391,7 @@ public:
                     if (consumido[j]) continue;
 
                     const cv::Rect& b = brutas[j].caixa;
-                    int margem = std::max(8, std::min(18, static_cast<int>(std::min(caixa_acc.width, caixa_acc.height) * 0.12)));
+                    int margem = std::max(6, std::min(14, static_cast<int>(std::min(caixa_acc.width, caixa_acc.height) * 0.10)));
                     cv::Rect expandida(
                         caixa_acc.x - margem,
                         caixa_acc.y - margem,
@@ -401,9 +403,9 @@ public:
                     double iou = calcular_iou(caixa_acc, b);
                     double contencao = razao_contencao(caixa_acc, b);
 
-                    bool eh_subparte = (contencao >= 0.55 || iou >= 0.22);
+                    bool eh_subparte = (contencao >= 0.55 || iou >= 0.25);
                     double razao_area = brutas[j].area / std::max(1.0, area_acc);
-                    bool eh_satelite = encosta && (razao_area <= 0.45);
+                    bool eh_satelite = encosta && (razao_area <= 0.35);
 
                     if (eh_subparte || eh_satelite) {
                         caixa_acc |= b;
@@ -482,7 +484,7 @@ public:
             ids_ativos.push_back(kv.first);
         }
 
-        // 2. Associação ótima via algoritmo Húngaro com gating espacial + IoU
+        // 2. Associação ótima via algoritmo Húngaro com gating espacial, IoU e consistência cinemática
         std::set<int> ids_associados;
         std::set<size_t> dets_associadas;
         std::map<size_t, int> det_para_obj;
@@ -498,9 +500,9 @@ public:
 
             for (int i = 0; i < n_obj; ++i) {
                 const ObjetoAtivo& obj = objetos_ativos_.at(ids_ativos[i]);
-                // Raio de gating cresce levemente com a incerteza e o tempo sem detecção
                 double fator_perda = 1.0 + 0.20 * static_cast<double>(obj.quadros_sem_ver);
                 double raio_gate = dist_max_assoc_ * fator_perda + std::sqrt(obj.p_pos) * 0.35;
+                double dt_gate = std::max(1.0 / fps_, tempo_seg - obj.ultimo_seg);
 
                 for (int j = 0; j < n_det; ++j) {
                     const Deteccao& det = deteccoes[j];
@@ -513,7 +515,15 @@ public:
                         double razao_area = std::max(det.area, obj.area_media_tracker) /
                                            std::max(1.0, std::min(det.area, obj.area_media_tracker));
                         double pen_area = std::min(1.5, 0.15 * std::log(razao_area));
-                        double custo = dist_norm * (1.0 - 0.50 * iou) + pen_area;
+
+                        double vel_det_x = (det.cx - obj.cx) / dt_gate;
+                        double vel_det_y = (det.cy - obj.cy) / dt_gate;
+                        double diff_vel = std::hypot(vel_det_x - obj.vx_s, vel_det_y - obj.vy_s);
+                        double pen_vel = (obj.quadros_vistos >= 3)
+                            ? std::min(1.0, diff_vel / std::max(120.0, dist_max_assoc_ * fps_)) * 0.35
+                            : 0.0;
+
+                        double custo = dist_norm * (1.0 - 0.50 * iou) + pen_area + pen_vel;
                         matriz_custo[i][j] = std::max(0.0, custo);
                         valido[i][j] = true;
                     }
@@ -545,22 +555,43 @@ public:
             double inov_x = det.cx - obj.pred_cx;
             double inov_y = det.cy - obj.pred_cy;
 
+            // TODO: nao esquecer de tirar o comentarios de codigo nao utilizado quando postar no github
+            double razao_area_atual = det.area / std::max(1.0, obj.area_media_tracker);
+            bool objeto_sumindo = (razao_area_atual < 0.55 && obj.quadros_vistos >= min_quadros_confirmacao_);
+            bool em_confirmacao = (obj.quadros_vistos < min_quadros_confirmacao_);
+
             double k_pos = obj.p_pos / (obj.p_pos + r_med);
-            double k_vel = (k_pos * 0.5) / dt_real;
+            if (objeto_sumindo) {
+                k_pos *= 0.35;
+            }
+
+            double k_vel = 0.0;
+            if (em_confirmacao) {
+                k_vel = (k_pos * 0.15) / dt_real;
+            } else {
+                k_vel = (k_pos * 0.5) / dt_real;
+            }
 
             double novo_cx = obj.pred_cx + k_pos * inov_x;
             double novo_cy = obj.pred_cy + k_pos * inov_y;
-            obj.vx_s += k_vel * inov_x;
-            obj.vy_s += k_vel * inov_y;
 
-            // Limita velocidade residual absurda em caso de salto por fusão de contornos
-            double vel_max = std::max(500.0, dist_max_assoc_ * fps_ * 1.5);
-            double vel_norm = std::hypot(obj.vx_s, obj.vy_s);
-            if (vel_norm > vel_max) {
-                double escala = vel_max / vel_norm;
+
+            if (objeto_sumindo) {
+                obj.vx_s *= 0.65;
+                obj.vy_s *= 0.65;
+            } else {
+                obj.vx_s += k_vel * inov_x;
+                obj.vy_s += k_vel * inov_y;
+            }
+
+            double val_max = std::max(500.0, dist_max_assoc_ * fps_ * 1.5);
+            double val_norm = std::hypot(obj.vx_s, obj.vy_s);
+            if (val_norm > val_max) {
+                double escala = val_max / val_norm;
                 obj.vx_s *= escala;
                 obj.vy_s *= escala;
             }
+
 
             double passo = std::hypot(novo_cx - obj.cx, novo_cy - obj.cy);
             obj.cx = novo_cx;
@@ -830,7 +861,10 @@ private:
     }
 };
 
+} // namespace motion_mat
+
 PYBIND11_MODULE(motion_core, m) {
+    using namespace motion_mat;
     m.doc() = "Nucleo de calculo e verificacao de movimento em C++ com OpenCV";
 
     py::class_<Ponto>(m, "Ponto")

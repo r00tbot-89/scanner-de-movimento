@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env zsh
 set -euo pipefail
 
 # Lê os 3 posicionais principais (com defaults) e guarda o restante para repassar ao Python.

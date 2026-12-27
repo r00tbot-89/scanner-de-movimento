@@ -1,3 +1,6 @@
+/* core do projeto inteiro, os calculos sao feitos em c++ para maior performace,
+ e compatibilidade com python*/
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>

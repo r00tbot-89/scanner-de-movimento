@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+"""
+aqui eh onde fica parte de rendirizacao do projeto, tudo aqui eh focado na interface gui gerado e a performace nela
+"""
 from __future__ import annotations
 from mat.line_motion import suavizar_rota
 import argparse

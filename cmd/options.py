@@ -1,3 +1,6 @@
+"""
+onde fica as opcoes no render, eu preferi fazer isolado do render porque era mais limpo :)
+"""
 from __future__ import annotations
 
 import argparse

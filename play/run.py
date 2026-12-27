@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+"""
+onde fica a parte principal em lancar todo o projeto de uma vez
+"""
 import os
 import subprocess
 import sys

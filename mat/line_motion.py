@@ -1,3 +1,6 @@
+"""
+onde fica a parte espesifica pra a exadidao da linha de rota dos objetos
+"""
 from __future__ import annotations
 
 def suavizar_rota(

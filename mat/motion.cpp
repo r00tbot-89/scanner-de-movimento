@@ -1,6 +1,7 @@
 /* core do projeto inteiro, os calculos sao feitos em c++ para maior performace,
  e compatibilidade com python*/
 
+#include <cstdlib>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>
@@ -46,6 +47,8 @@ struct RotaSaida {
     Caixa caixa;
     CaixaNorm caixa_norm;
     Ponto centroide;
+    double vx_s;
+    double vy_s;
     double velocidade_px_s;
     double confianca;
     int fragmentos_fundidos;
@@ -107,15 +110,12 @@ struct ObjetoAtivo {
     double ultimo_seg;
     int quadros_sem_ver;
     int quadros_vistos;
-    // Estado Kalman 2D (posição em px, velocidade em px/s)
     double cx;
     double cy;
     double vx_s;
     double vy_s;
-    // Covariância diagonal simplificada para gating e ganho de Kalman
     double p_pos;
     double p_vel;
-    // Predição mais recente para o quadro atual
     double pred_cx;
     double pred_cy;
     double area_media_tracker;
@@ -163,9 +163,8 @@ static double razao_contencao(const cv::Rect& a, const cv::Rect& b) {
     return menor_area > 0.0 ? static_cast<double>(inter.area()) / menor_area : 0.0;
 }
 
-// Algoritmo Húngaro (Kuhn-Munkres) em matriz quadrada n x n de custo não-negativo.
-static std::vector<int> resolver_hungaro(const std::vector<std::vector<double>>& custo) {
-    int n = static_cast<int>(custo.size());
+// Algoritmo Húngaro (Kuhn-Munkres) em submatriz n x n de custo não-negativo.
+static std::vector<int> resolver_hungaro(const std::vector<std::vector<double>>& custo, int n) {
     std::vector<double> u(n + 1, 0.0), v(n + 1, 0.0);
     std::vector<int> p(n + 1, 0), way(n + 1, 0);
     const double INF = 1e12;
@@ -254,7 +253,7 @@ public:
         };
         bg_sub_ = cv::createBackgroundSubtractorMOG2(500, 16.0, true);
         kernel_open_ = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
-        kernel_close_curto_ = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
+        kernel_close_curto_ = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(13, 7));
     }
 
     std::vector<std::tuple<int, std::string, std::vector<int>>> escala() const {
@@ -297,19 +296,18 @@ public:
 
         cv::GaussianBlur(frame_redim, frame_blur_, cv::Size(7, 7), 0);
 
-        cv::Mat gray_atual, gray_blur;
-        cv::cvtColor(frame_redim, gray_atual, cv::COLOR_BGR2GRAY);
-        cv::GaussianBlur(gray_atual, gray_blur, cv::Size(7, 7), 0);
+        cv::cvtColor(frame_redim, buf_gray_, cv::COLOR_BGR2GRAY);
+        cv::GaussianBlur(buf_gray_, buf_gray_blur_, cv::Size(7, 7), 0);
         if (ultimo_gray_.empty()) {
-            ultimo_gray_ = gray_blur.clone();
+            ultimo_gray_ = buf_gray_blur_.clone();
         }
 
         cv::Mat fg_limpa;
         if (modo_comparacao_direta) {
             if (numero_quadro_ == 1) {
-                fg_limpa = cv::Mat::zeros(gray_blur.size(), CV_8UC1);
+                fg_limpa = cv::Mat::zeros(buf_gray_blur_.size(), CV_8UC1);
             } else {
-                cv::absdiff(gray_blur, ultimo_gray_, fg_limpa);
+                cv::absdiff(buf_gray_blur_, ultimo_gray_, fg_limpa);
                 cv::threshold(fg_limpa, fg_limpa, 28.0, 255.0, cv::THRESH_BINARY);
             }
         } else {
@@ -320,15 +318,14 @@ public:
         cv::morphologyEx(fg_limpa, fg_limpa, cv::MORPH_OPEN, kernel_open_, cv::Point(-1, -1), 1);
         cv::morphologyEx(fg_limpa, fg_limpa, cv::MORPH_CLOSE, kernel_close_curto_, cv::Point(-1, -1), 1);
 
-        cv::Mat diff_gray, diff_fg, mask_inv;
-        cv::absdiff(gray_blur, ultimo_gray_, diff_gray);
-        cv::bitwise_and(diff_gray, fg_limpa, diff_fg);
-        cv::bitwise_not(fg_limpa, mask_inv);
+        cv::absdiff(buf_gray_blur_, ultimo_gray_, buf_diff_gray_);
+        cv::bitwise_and(buf_diff_gray_, fg_limpa, buf_diff_fg_);
+        cv::bitwise_not(fg_limpa, buf_mask_inv_);
 
-        int pixels_fundo = cv::countNonZero(mask_inv);
+        int pixels_fundo = cv::countNonZero(buf_mask_inv_);
         double ruido_fundo = 1.0;
         if (pixels_fundo > 0) {
-            cv::Scalar media_ruido = cv::mean(diff_gray, mask_inv);
+            cv::Scalar media_ruido = cv::mean(buf_diff_gray_, buf_mask_inv_);
             ruido_fundo = std::max(1.0, media_ruido[0]);
         }
         double area_total_frame = std::max(1.0, static_cast<double>(fg_limpa.cols * fg_limpa.rows));
@@ -336,7 +333,7 @@ public:
         std::vector<std::vector<cv::Point>> contornos;
         cv::findContours(fg_limpa, contornos, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
 
-        double area_frag_min = std::max(250.0, area_minima_ * 0.25);
+        double area_frag_min = std::max(300.0, area_minima_ * 0.30);
         std::vector<Deteccao> brutas;
         cv::Rect limites_frame(0, 0, fg_limpa.cols, fg_limpa.rows);
 
@@ -362,11 +359,11 @@ public:
             }
 
             double preench = massa_mask / (static_cast<double>(box.width) * static_cast<double>(box.height));
-            if (preench < 0.12) {
+            if (preench < 0.14) {
                 continue;
             }
 
-            cv::Scalar soma_delta = cv::sum(diff_fg(box));
+            cv::Scalar soma_delta = cv::sum(buf_diff_fg_(box));
             double energia_norm = (soma_delta[0] / ruido_fundo) / area_total_frame;
 
             brutas.push_back({area, box, cx, cy, preench, energia_norm, 1});
@@ -394,21 +391,33 @@ public:
                     if (consumido[j]) continue;
 
                     const cv::Rect& b = brutas[j].caixa;
-                    int margem = std::max(6, std::min(14, static_cast<int>(std::min(caixa_acc.width, caixa_acc.height) * 0.10)));
+                    int base_dim = std::min(caixa_acc.width, caixa_acc.height);
+                    int margem_x = std::clamp(static_cast<int>(caixa_acc.width * 0.10), 10, 32);
+                    int margem_y = std::clamp(static_cast<int>(caixa_acc.height * 0.10), 10, 32);
                     cv::Rect expandida(
-                        caixa_acc.x - margem,
-                        caixa_acc.y - margem,
-                        caixa_acc.width + 2 * margem,
-                        caixa_acc.height + 2 * margem
+                        caixa_acc.x - margem_x,
+                        caixa_acc.y - margem_y,
+                        caixa_acc.width + 2 * margem_x,
+                        caixa_acc.height + 2 * margem_y
                     );
 
                     bool encosta = !(expandida & b).empty();
                     double iou = calcular_iou(caixa_acc, b);
                     double contencao = razao_contencao(caixa_acc, b);
 
+                    int ov_x = std::max(0, std::min(caixa_acc.x + caixa_acc.width, b.x + b.width) - std::max(caixa_acc.x, b.x));
+                    int ov_y = std::max(0, std::min(caixa_acc.y + caixa_acc.height, b.y + b.height) - std::max(caixa_acc.y, b.y));
+                    double cob_x = ov_x / static_cast<double>(std::max(1, std::min(caixa_acc.width, b.width)));
+                    double cob_y = ov_y / static_cast<double>(std::max(1, std::min(caixa_acc.height, b.height)));
+
+                    int gap_x = std::max(0, std::max(b.x - (caixa_acc.x + caixa_acc.width), caixa_acc.x - (b.x + b.width)));
+                    int gap_y = std::max(0, std::max(b.y - (caixa_acc.y + caixa_acc.height), caixa_acc.y - (b.y + b.height)));
+
+                    bool mesmo_bloco_x = (cob_y >= 0.65) && (gap_x <= std::max(20, base_dim / 4));
+                    bool mesmo_bloco_y = (cob_x >= 0.65) && (gap_y <= std::max(20, base_dim / 4));
                     bool eh_subparte = (contencao >= 0.55 || iou >= 0.25);
                     double razao_area = brutas[j].area / std::max(1.0, area_acc);
-                    bool eh_satelite = encosta && (razao_area <= 0.35);
+                    bool eh_satelite = encosta && (razao_area <= 0.50) && (mesmo_bloco_x || mesmo_bloco_y);
 
                     if (eh_subparte || eh_satelite) {
                         caixa_acc |= b;
@@ -469,9 +478,9 @@ public:
             energia_norm_quadro += deteccoes.back().energia_norm;
         }
 
-        gray_blur.copyTo(ultimo_gray_);
+        buf_gray_blur_.copyTo(ultimo_gray_);
 
-        // 1. Predição temporal do Kalman 2D para todos os objetos ativos
+        // 1. Predição temporal do Kalman 2D
         std::vector<int> ids_ativos;
         ids_ativos.reserve(objetos_ativos_.size());
         const double q_pos = 12.0;
@@ -487,7 +496,7 @@ public:
             ids_ativos.push_back(kv.first);
         }
 
-        // 2. Associação ótima via algoritmo Húngaro com gating espacial, IoU e consistência cinemática
+        // 2. Associação ótima via algoritmo Húngaro
         std::set<int> ids_associados;
         std::set<size_t> dets_associadas;
         std::map<size_t, int> det_para_obj;
@@ -498,45 +507,73 @@ public:
         if (n_obj > 0 && n_det > 0) {
             int n_dim = std::max(n_obj, n_det);
             const double CUSTO_PROIBIDO = 1e7;
-            std::vector<std::vector<double>> matriz_custo(n_dim, std::vector<double>(n_dim, CUSTO_PROIBIDO));
-            std::vector<std::vector<bool>> valido(n_obj, std::vector<bool>(n_det, false));
+
+            if (static_cast<int>(buf_matriz_custo_.size()) < n_dim) {
+                buf_matriz_custo_.assign(n_dim, std::vector<double>(n_dim, CUSTO_PROIBIDO));
+            }
+            for (int i = 0; i < n_dim; ++i) {
+                if (static_cast<int>(buf_matriz_custo_[i].size()) < n_dim) {
+                    buf_matriz_custo_[i].resize(n_dim, CUSTO_PROIBIDO);
+                }
+                std::fill_n(buf_matriz_custo_[i].begin(), n_dim, CUSTO_PROIBIDO);
+            }
+
+            if (static_cast<int>(buf_valido_.size()) < n_obj) {
+                buf_valido_.assign(n_obj, std::vector<char>(n_det, 0));
+            }
+            for (int i = 0; i < n_obj; ++i) {
+                if (static_cast<int>(buf_valido_[i].size()) < n_det) {
+                    buf_valido_[i].resize(n_det, 0);
+                }
+                std::fill_n(buf_valido_[i].begin(), n_det, 0);
+            }
 
             for (int i = 0; i < n_obj; ++i) {
                 const ObjetoAtivo& obj = objetos_ativos_.at(ids_ativos[i]);
                 double fator_perda = 1.0 + 0.20 * static_cast<double>(obj.quadros_sem_ver);
                 double raio_gate = dist_max_assoc_ * fator_perda + std::sqrt(obj.p_pos) * 0.35;
+                double raio_gate_sq = raio_gate * raio_gate;
                 double dt_gate = std::max(1.0 / fps_, tempo_seg - obj.ultimo_seg);
+                double inv_dt_gate = 1.0 / dt_gate;
+                double sigma_pos = std::sqrt(std::max(16.0, obj.p_pos));
+                double inv_sigma_pos = 1.0 / sigma_pos;
 
                 for (int j = 0; j < n_det; ++j) {
                     const Deteccao& det = deteccoes[j];
-                    double dist = std::hypot(det.cx - obj.pred_cx, det.cy - obj.pred_cy);
-                    double iou = calcular_iou(obj.caixa_atual, det.caixa);
+                    double dx = det.cx - obj.pred_cx;
+                    double dy = det.cy - obj.pred_cy;
+                    double dist_sq = dx * dx + dy * dy;
 
-                    if (dist <= raio_gate || iou >= 0.25) {
-                        double sigma_pos = std::sqrt(std::max(16.0, obj.p_pos));
-                        double dist_norm = dist / sigma_pos;
-                        double razao_area = std::max(det.area, obj.area_media_tracker) /
-                                           std::max(1.0, std::min(det.area, obj.area_media_tracker));
-                        double pen_area = std::min(1.5, 0.15 * std::log(razao_area));
-
-                        double vel_det_x = (det.cx - obj.cx) / dt_gate;
-                        double vel_det_y = (det.cy - obj.cy) / dt_gate;
-                        double diff_vel = std::hypot(vel_det_x - obj.vx_s, vel_det_y - obj.vy_s);
-                        double pen_vel = (obj.quadros_vistos >= 3)
-                            ? std::min(1.0, diff_vel / std::max(120.0, dist_max_assoc_ * fps_)) * 0.35
-                            : 0.0;
-
-                        double custo = dist_norm * (1.0 - 0.50 * iou) + pen_area + pen_vel;
-                        matriz_custo[i][j] = std::max(0.0, custo);
-                        valido[i][j] = true;
+                    bool interseta_caixa = !(obj.caixa_atual & det.caixa).empty();
+                    double iou = interseta_caixa ? calcular_iou(obj.caixa_atual, det.caixa) : 0.0;
+                    if (dist_sq > raio_gate_sq && iou < 0.25) {
+                        continue;
                     }
+
+                    double dist = std::sqrt(dist_sq);
+                    double dist_norm = dist * inv_sigma_pos;
+                    double razao_area = std::max(det.area, obj.area_media_tracker) /
+                                       std::max(1.0, std::min(det.area, obj.area_media_tracker));
+                    double pen_area = std::min(1.5, 0.15 * std::log(razao_area));
+
+                    double pen_vel = 0.0;
+                    if (obj.quadros_vistos >= 3) {
+                        double vel_det_x = (det.cx - obj.cx) * inv_dt_gate;
+                        double vel_det_y = (det.cy - obj.cy) * inv_dt_gate;
+                        double diff_vel = std::hypot(vel_det_x - obj.vx_s, vel_det_y - obj.vy_s);
+                        pen_vel = std::min(1.0, diff_vel / std::max(120.0, dist_max_assoc_ * fps_)) * 0.35;
+                    }
+
+                    double custo = dist_norm * (1.0 - 0.50 * iou) + pen_area + pen_vel;
+                    buf_matriz_custo_[i][j] = std::max(0.0, custo);
+                    buf_valido_[i][j] = 1;
                 }
             }
 
-            std::vector<int> par_obj_det = resolver_hungaro(matriz_custo);
+            std::vector<int> par_obj_det = resolver_hungaro(buf_matriz_custo_, n_dim);
             for (int i = 0; i < n_obj; ++i) {
                 int j = par_obj_det[i];
-                if (j >= 0 && j < n_det && valido[i][j]) {
+                if (j >= 0 && j < n_det && buf_valido_[i][j]) {
                     int obj_id = ids_ativos[i];
                     size_t det_idx = static_cast<size_t>(j);
                     ids_associados.insert(obj_id);
@@ -546,7 +583,7 @@ public:
             }
         }
 
-        // 3. Atualização do Kalman 2D para objetos associados
+        // 3. Atualização do Kalman 2D
         const double r_med = 18.0;
         for (const auto& kv : det_para_obj) {
             size_t det_idx = kv.first;
@@ -558,7 +595,6 @@ public:
             double inov_x = det.cx - obj.pred_cx;
             double inov_y = det.cy - obj.pred_cy;
 
-            // TODO: nao esquecer de tirar o comentarios de codigo nao utilizado quando postar no github
             double razao_area_atual = det.area / std::max(1.0, obj.area_media_tracker);
             bool objeto_sumindo = (razao_area_atual < 0.55 && obj.quadros_vistos >= min_quadros_confirmacao_);
             bool em_confirmacao = (obj.quadros_vistos < min_quadros_confirmacao_);
@@ -571,13 +607,12 @@ public:
             double k_vel = 0.0;
             if (em_confirmacao) {
                 k_vel = (k_pos * 0.15) / dt_real;
-            } else {
+            } else if (!objeto_sumindo) {
                 k_vel = (k_pos * 0.5) / dt_real;
             }
 
             double novo_cx = obj.pred_cx + k_pos * inov_x;
             double novo_cy = obj.pred_cy + k_pos * inov_y;
-
 
             if (objeto_sumindo) {
                 obj.vx_s *= 0.65;
@@ -587,14 +622,13 @@ public:
                 obj.vy_s += k_vel * inov_y;
             }
 
-            double val_max = std::max(500.0, dist_max_assoc_ * fps_ * 1.5);
-            double val_norm = std::hypot(obj.vx_s, obj.vy_s);
-            if (val_norm > val_max) {
-                double escala = val_max / val_norm;
+            double vel_max = std::max(500.0, dist_max_assoc_ * fps_ * 1.5);
+            double vel_norm = std::hypot(obj.vx_s, obj.vy_s);
+            if (vel_norm > vel_max) {
+                double escala = vel_max / vel_norm;
                 obj.vx_s *= escala;
                 obj.vy_s *= escala;
             }
-
 
             double passo = std::hypot(novo_cx - obj.cx, novo_cy - obj.cy);
             obj.cx = novo_cx;
@@ -614,10 +648,16 @@ public:
             if (det.area > obj.area_maxima) {
                 obj.area_maxima = det.area;
             }
-            empurrar_trilha(obj, {static_cast<int>(std::round(obj.cx)), static_cast<int>(std::round(obj.cy))});
+
+            if (!objeto_sumindo) {
+                empurrar_trilha(obj, {
+                    static_cast<int>(std::round(obj.cx)),
+                    static_cast<int>(std::round(obj.cy))
+                });
+            }
         }
 
-        // 4. Cria novos objetos para detecções não associadas
+        // 4. Cria novos objetos
         for (size_t i = 0; i < deteccoes.size(); ++i) {
             if (!dets_associadas.count(i)) {
                 int novo_id = proximo_id_++;
@@ -655,7 +695,7 @@ public:
             }
         }
 
-        // 5. Encerra objetos que excederam a tolerância de perda
+        // 5. Encerra objetos perdidos
         std::vector<int> ids_remover;
         for (auto& kv : objetos_ativos_) {
             if (!ids_associados.count(kv.first)) {
@@ -734,6 +774,8 @@ public:
                 static_cast<int>(std::round(obj.cx)),
                 static_cast<int>(std::round(obj.cy))
             };
+            rota.vx_s = arredondar(obj.vx_s, 2);
+            rota.vy_s = arredondar(obj.vy_s, 2);
             rota.velocidade_px_s = arredondar(vel_px_s, 2);
             rota.confianca = arredondar(confianca, 3);
             rota.fragmentos_fundidos = deteccoes[i].fragmentos_fundidos;
@@ -785,6 +827,15 @@ private:
     cv::Mat frame_blur_;
     cv::Mat fg_mask_;
     cv::Mat ultimo_gray_;
+
+    cv::Mat buf_gray_;
+    cv::Mat buf_gray_blur_;
+    cv::Mat buf_diff_gray_;
+    cv::Mat buf_diff_fg_;
+    cv::Mat buf_mask_inv_;
+
+    std::vector<std::vector<double>> buf_matriz_custo_;
+    std::vector<std::vector<char>> buf_valido_;
 
     std::vector<NivelInfo> niveis_;
     std::map<int, ObjetoAtivo> objetos_ativos_;
@@ -892,6 +943,8 @@ PYBIND11_MODULE(motion_core, m) {
         .def_readonly("caixa", &RotaSaida::caixa)
         .def_readonly("caixa_norm", &RotaSaida::caixa_norm)
         .def_readonly("centroide", &RotaSaida::centroide)
+        .def_readonly("vx_s", &RotaSaida::vx_s)
+        .def_readonly("vy_s", &RotaSaida::vy_s)
         .def_readonly("velocidade_px_s", &RotaSaida::velocidade_px_s)
         .def_readonly("confianca", &RotaSaida::confianca)
         .def_readonly("fragmentos_fundidos", &RotaSaida::fragmentos_fundidos)

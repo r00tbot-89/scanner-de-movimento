@@ -18,13 +18,15 @@ Scanner minimalista de detecção e rastreamento de movimento com núcleo em C++
 ```text
 scanner-de-movimento/
     cmd/
-        render.py       # Loop de renderização e gravação de vídeo
+        render.py       # Loop de renderização e gravação de vídeo e onde se seleciona os tipos de scan
         check_scan.py   # Validação de consistência do JSON e artefatos
         options.py      # Definição e normalização de argumentos (CLI / sentinelas)
     out/                # Saídas geradas (JSON, JSONL, vídeos, mapas PNG)
     mat/
         motion.cpp      # Núcleo C++ (MOG2, Kalman 2D, Húngaro via pybind11)
-        line_motion.py  # Cálculos auxiliares de previsão/suavização de trilhas
+        line_motion.py  # Cálculos auxiliares para a parte de direcao e onde este indo o objeto
+        mov_motion.py   # Calculos auxiliares para a parte expesificas de movimento do scan
+        esp_motion.py   # Calculos auxiliares para a parte separar objetos com mais precisao
     play/
         run.py          # Orquestrador (build opcional, PYTHONPATH, repasse de args)
     compile/

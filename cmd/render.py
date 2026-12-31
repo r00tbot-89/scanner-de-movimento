@@ -17,6 +17,7 @@ for p in (RAIZ_PROJETO, BUILD_DIR):
     if os.path.isdir(p) and p not in sys.path:
         sys.path.insert(0, p)
 
+
 from cmd.options import OpcoesScan, parse_opcoes
 from mat.esp_motion import (
     avaliar_cruzamento_portal,
@@ -35,6 +36,7 @@ import motion_core
 NOME_JANELA = "Scanner de Movimento"
 
 
+# redimencionamento da janela, se nao fica gigante :)
 def ajustar_para_janela(img: np.ndarray, max_w: int, max_h: int) -> np.ndarray:
     h, w = img.shape[:2]
     if w <= 0 or h <= 0:

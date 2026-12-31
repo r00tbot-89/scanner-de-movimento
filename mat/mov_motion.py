@@ -1,10 +1,9 @@
-#Pwrte responsavel pela parte espesifica de scan de movimentos
+#Parte responsavel pela parte espesifica de scan de movimentos
 
 from __future__ import annotations
 
 import math
 from typing import Any
-
 
 def classificar_porte_veiculo(area: float, largura: int, altura: int) -> str:
     proporcao = largura / max(1.0, float(altura))

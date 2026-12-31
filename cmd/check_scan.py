@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 #Checagem de scan para ver se tudo esta conforme o esperado
 
-#!/usr/bin/env python3
 from __future__ import annotations
 
 import argparse

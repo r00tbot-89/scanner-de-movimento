@@ -162,66 +162,7 @@ static double razao_contencao(const cv::Rect& a, const cv::Rect& b) {
     double menor_area = static_cast<double>(std::min(a.area(), b.area()));
     return menor_area > 0.0 ? static_cast<double>(inter.area()) / menor_area : 0.0;
 }
-
-// Algoritmo Húngaro (Kuhn-Munkres) em submatriz n x n de custo não-negativo.
-static std::vector<int> resolver_hungaro(const std::vector<std::vector<double>>& custo, int n) {
-    std::vector<double> u(n + 1, 0.0), v(n + 1, 0.0);
-    std::vector<int> p(n + 1, 0), way(n + 1, 0);
-    const double INF = 1e12;
-
-    for (int i = 1; i <= n; ++i) {
-        p[0] = i;
-        int j0 = 0;
-        std::vector<double> minv(n + 1, INF);
-        std::vector<char> used(n + 1, false);
-
-        do {
-            used[j0] = true;
-            int i0 = p[j0];
-            double delta = INF;
-            int j1 = 0;
-
-            for (int j = 1; j <= n; ++j) {
-                if (!used[j]) {
-                    double cur = custo[i0 - 1][j - 1] - u[i0] - v[j];
-                    if (cur < minv[j]) {
-                        minv[j] = cur;
-                        way[j] = j0;
-                    }
-                    if (minv[j] < delta) {
-                        delta = minv[j];
-                        j1 = j;
-                    }
-                }
-            }
-
-            for (int j = 0; j <= n; ++j) {
-                if (used[j]) {
-                    u[p[j]] += delta;
-                    v[j] -= delta;
-                } else {
-                    minv[j] -= delta;
-                }
-            }
-            j0 = j1;
-        } while (p[j0] != 0);
-
-        do {
-            int j1 = way[j0];
-            p[j0] = p[j1];
-            j0 = j1;
-        } while (j0 != 0);
-    }
-
-    std::vector<int> atribuicao(n, -1);
-    for (int j = 1; j <= n; ++j) {
-        if (p[j] > 0) {
-            atribuicao[p[j] - 1] = j - 1;
-        }
-    }
-    return atribuicao;
-}
-
+ 
 class MotionDetectorCore {
 public:
     MotionDetectorCore(
@@ -252,6 +193,8 @@ public:
             {"critico",     {80,  30,  255}, 5},
         };
         bg_sub_ = cv::createBackgroundSubtractorMOG2(500, 16.0, true);
+        bg_sub_->setShadowValue(127);
+        bg_sub_->setShadowThreshold(0.55);
         kernel_open_ = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
         kernel_close_curto_ = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(13, 7));
     }
@@ -267,7 +210,8 @@ public:
     ResultadoQuadro processar_frame(
         py::array_t<uint8_t, py::array::c_style | py::array::forcecast> frame_py,
         double timestamp_override_seg = -1.0,
-        bool modo_comparacao_direta = false
+        bool modo_comparacao_direta = false,
+        bool retornar_frame = true
     ) {
         py::buffer_info buf = frame_py.request();
         int h_orig = static_cast<int>(buf.shape[0]);
@@ -315,19 +259,26 @@ public:
             cv::threshold(fg_mask_, fg_limpa, 200.0, 255.0, cv::THRESH_BINARY);
         }
 
-        cv::morphologyEx(fg_limpa, fg_limpa, cv::MORPH_OPEN, kernel_open_, cv::Point(-1, -1), 1);
-        cv::morphologyEx(fg_limpa, fg_limpa, cv::MORPH_CLOSE, kernel_close_curto_, cv::Point(-1, -1), 1);
+        // Abertura e fechamento via buffers reaproveitáveis
+        cv::erode(fg_limpa, buf_morph_, kernel_open_, cv::Point(-1, -1), 1);
+        cv::dilate(buf_morph_, fg_limpa, kernel_open_, cv::Point(-1, -1), 1);
+        cv::dilate(fg_limpa, buf_morph_, kernel_close_curto_, cv::Point(-1, -1), 1);
+        cv::erode(buf_morph_, fg_limpa, kernel_close_curto_, cv::Point(-1, -1), 1);
 
         cv::absdiff(buf_gray_blur_, ultimo_gray_, buf_diff_gray_);
         cv::bitwise_and(buf_diff_gray_, fg_limpa, buf_diff_fg_);
-        cv::bitwise_not(fg_limpa, buf_mask_inv_);
 
-        int pixels_fundo = cv::countNonZero(buf_mask_inv_);
-        double ruido_fundo = 1.0;
-        if (pixels_fundo > 0) {
-            cv::Scalar media_ruido = cv::mean(buf_diff_gray_, buf_mask_inv_);
-            ruido_fundo = std::max(1.0, media_ruido[0]);
+        if (numero_quadro_ == 1 || (numero_quadro_ % 4) == 0) {
+            cv::bitwise_not(fg_limpa, buf_mask_inv_);
+            int pixels_fundo = cv::countNonZero(buf_mask_inv_);
+            if (pixels_fundo > 0) {
+                cv::Scalar media_ruido = cv::mean(buf_diff_gray_, buf_mask_inv_);
+                ruido_fundo_cache_ = std::max(1.0, media_ruido[0]);
+            } else {
+                ruido_fundo_cache_ = 1.0;
+            }
         }
+        double ruido_fundo = ruido_fundo_cache_;
         double area_total_frame = std::max(1.0, static_cast<double>(fg_limpa.cols * fg_limpa.rows));
 
         std::vector<std::vector<cv::Point>> contornos;
@@ -478,7 +429,7 @@ public:
             energia_norm_quadro += deteccoes.back().energia_norm;
         }
 
-        buf_gray_blur_.copyTo(ultimo_gray_);
+        std::swap(buf_gray_blur_, ultimo_gray_);
 
         // 1. Predição temporal do Kalman 2D
         std::vector<int> ids_ativos;
@@ -531,7 +482,9 @@ public:
             for (int i = 0; i < n_obj; ++i) {
                 const ObjetoAtivo& obj = objetos_ativos_.at(ids_ativos[i]);
                 double fator_perda = 1.0 + 0.20 * static_cast<double>(obj.quadros_sem_ver);
-                double raio_gate = dist_max_assoc_ * fator_perda + std::sqrt(obj.p_pos) * 0.35;
+                double diag_box = std::hypot(obj.caixa_atual.width, obj.caixa_atual.height);
+                double raio_gate = std::max(dist_max_assoc_, diag_box * 0.45) * fator_perda +
+                                   std::sqrt(obj.p_pos) * 0.35;
                 double raio_gate_sq = raio_gate * raio_gate;
                 double dt_gate = std::max(1.0 / fps_, tempo_seg - obj.ultimo_seg);
                 double inv_dt_gate = 1.0 / dt_gate;
@@ -570,7 +523,7 @@ public:
                 }
             }
 
-            std::vector<int> par_obj_det = resolver_hungaro(buf_matriz_custo_, n_dim);
+            std::vector<int> par_obj_det = resolver_hungaro_buf(buf_matriz_custo_, n_dim);
             for (int i = 0; i < n_obj; ++i) {
                 int j = par_obj_det[i];
                 if (j >= 0 && j < n_det && buf_valido_[i][j]) {
@@ -643,8 +596,14 @@ public:
             obj.ultimo_seg = tempo_seg;
             obj.soma_area += det.area;
             obj.area_media_tracker = obj.soma_area / static_cast<double>(obj.quadros_vistos);
-            obj.caixa_atual = det.caixa;
+
+            int w_suave = static_cast<int>(std::round(0.7 * obj.caixa_atual.width + 0.3 * det.caixa.width));
+            int h_suave = static_cast<int>(std::round(0.7 * obj.caixa_atual.height + 0.3 * det.caixa.height));
+            int x_suave = static_cast<int>(std::round(0.7 * obj.caixa_atual.x + 0.3 * det.caixa.x));
+            int y_suave = static_cast<int>(std::round(0.7 * obj.caixa_atual.y + 0.3 * det.caixa.y));
+            obj.caixa_atual = cv::Rect(x_suave, y_suave, std::max(1, w_suave), std::max(1, h_suave)) & limites_frame;
             obj.caixa_uniao = obj.caixa_uniao | det.caixa;
+
             if (det.area > obj.area_maxima) {
                 obj.area_maxima = det.area;
             }
@@ -794,7 +753,7 @@ public:
         res.energia_movimento = res.movimento_confirmado ? arredondar(energia_quadro, 1) : 0.0;
         res.energia_normalizada = res.movimento_confirmado ? arredondar(energia_norm_quadro, 6) : 0.0;
         res.objetos_ativos_qtd = confirmados_qtd;
-        res.frame_processado = mat_para_numpy(frame_redim);
+        res.frame_processado = retornar_frame ? mat_para_numpy(frame_redim) : py::array_t<uint8_t>();
         return res;
     }
 
@@ -820,6 +779,7 @@ private:
     int numero_quadro_;
     int proximo_id_;
     double ultimo_tempo_seg_ = 0.0;
+    double ruido_fundo_cache_ = 1.0;
 
     cv::Ptr<cv::BackgroundSubtractorMOG2> bg_sub_;
     cv::Mat kernel_open_;
@@ -833,12 +793,79 @@ private:
     cv::Mat buf_diff_gray_;
     cv::Mat buf_diff_fg_;
     cv::Mat buf_mask_inv_;
+    cv::Mat buf_morph_;
+    cv::Mat buf_frame_redim_;
 
     std::vector<std::vector<double>> buf_matriz_custo_;
     std::vector<std::vector<char>> buf_valido_;
+    std::vector<double> buf_u_, buf_v_, buf_minv_;
+    std::vector<int> buf_p_, buf_way_;
+    std::vector<char> buf_used_;
 
     std::vector<NivelInfo> niveis_;
     std::map<int, ObjetoAtivo> objetos_ativos_;
+
+    std::vector<int> resolver_hungaro_buf(const std::vector<std::vector<double>>& custo, int n) {
+        buf_u_.assign(n + 1, 0.0);
+        buf_v_.assign(n + 1, 0.0);
+        buf_p_.assign(n + 1, 0);
+        buf_way_.assign(n + 1, 0);
+        buf_minv_.resize(n + 1);
+        buf_used_.resize(n + 1);
+        const double INF = 1e12;
+
+        for (int i = 1; i <= n; ++i) {
+            buf_p_[0] = i;
+            int j0 = 0;
+            std::fill(buf_minv_.begin(), buf_minv_.end(), INF);
+            std::fill(buf_used_.begin(), buf_used_.end(), 0);
+
+            do {
+                buf_used_[j0] = 1;
+                int i0 = buf_p_[j0];
+                double delta = INF;
+                int j1 = 0;
+
+                for (int j = 1; j <= n; ++j) {
+                    if (!buf_used_[j]) {
+                        double cur = custo[i0 - 1][j - 1] - buf_u_[i0] - buf_v_[j];
+                        if (cur < buf_minv_[j]) {
+                            buf_minv_[j] = cur;
+                            buf_way_[j] = j0;
+                        }
+                        if (buf_minv_[j] < delta) {
+                            delta = buf_minv_[j];
+                            j1 = j;
+                        }
+                    }
+                }
+
+                for (int j = 0; j <= n; ++j) {
+                    if (buf_used_[j]) {
+                        buf_u_[buf_p_[j]] += delta;
+                        buf_v_[j] -= delta;
+                    } else {
+                        buf_minv_[j] -= delta;
+                    }
+                }
+                j0 = j1;
+            } while (buf_p_[j0] != 0);
+
+            do {
+                int j1 = buf_way_[j0];
+                buf_p_[j0] = buf_p_[j1];
+                j0 = j1;
+            } while (j0 != 0);
+        }
+
+        std::vector<int> atribuicao(n, -1);
+        for (int j = 1; j <= n; ++j) {
+            if (buf_p_[j] > 0) {
+                atribuicao[buf_p_[j] - 1] = j - 1;
+            }
+        }
+        return atribuicao;
+    }
 
     void empurrar_trilha(ObjetoAtivo& obj, Ponto p) const {
         if (!obj.trilha.empty()) {
@@ -851,6 +878,22 @@ private:
         while (obj.trilha.size() > max_pontos_trilha_) {
             obj.trilha.pop_front();
         }
+    }
+
+    void preparar_frame_em_buffer(const cv::Mat& img, cv::Mat& destino) const {
+        if (largura_alvo_ > 0 && img.cols != largura_alvo_) {
+            double proporcao = static_cast<double>(largura_alvo_) / static_cast<double>(img.cols);
+            int nova_largura = largura_alvo_ - (largura_alvo_ & 2);
+            int nova_altura = std::max(2, static_cast<int>(std::round(img.rows * proporcao)));
+            nova_altura = nova_altura - (nova_altura & 2);
+            int interp = (nova_largura < img.cols) ? cv::INTER_AREA : cv::INTER_LINEAR;
+            cv::resize(img, destino, cv::Size(nova_largura, nova_altura), 0.0, 0.0, interp);
+            return;
+        }
+        if (img.data == destino.data && img.size() == destino.size() && img.type() == destino.type()) {
+            return;
+        }
+        img.copyTo(destino);
     }
 
     cv::Mat preparar_frame(const cv::Mat& img) const {
@@ -1003,6 +1046,7 @@ PYBIND11_MODULE(motion_core, m) {
         .def("processar_frame", &MotionDetectorCore::processar_frame,
              py::arg("frame"),
              py::arg("timestamp_override_seg") = -1.0,
-             py::arg("modo_comparacao_direta") = false)
+             py::arg("modo_comparacao_direta") = false,
+             py::arg("retornar_frame") = true)
         .def("encerrar_restantes", &MotionDetectorCore::encerrar_restantes);
 }

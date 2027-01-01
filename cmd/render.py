@@ -20,7 +20,7 @@ for p in (RAIZ_PROJETO, BUILD_DIR):
 
 from cmd.options import OpcoesScan, parse_opcoes
 from mat.esp_motion import (
-    avaliar_cruzamento_portal,
+   avaliar_cruzamento_portal,
     construir_contornos_movimento,
     filtrar_rotas_duplicadas,
 )
@@ -298,6 +298,9 @@ def main() -> int:
 
             for enc in res.objetos_encerrados:
                 encerrados_json.append(serializar_objeto_encerrado(enc))
+                obj_enc_id = int(enc.id_objeto)
+                ids_contados_portal.discard(obj_enc_id)
+                ultimo_centroide_portal.pop(obj_enc_id, None)
 
             if precisa_dados_json:
                 rotas_json = [
@@ -331,6 +334,7 @@ def main() -> int:
 
     for enc in core.encerrar_restantes():
         encerrados_json.append(serializar_objeto_encerrado(enc))
+        ids_contados_portal.discard(int(enc.id_objeto))
 
     if opcoes.save_json:
         os.makedirs(os.path.dirname(os.path.abspath(opcoes.saida_json)) or ".", exist_ok=True)

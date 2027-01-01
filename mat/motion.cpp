@@ -2,6 +2,7 @@
  e compatibilidade com python*/
 
 #include <cstdlib>
+#include <stdexcept>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/numpy.h>
@@ -162,7 +163,7 @@ static double razao_contencao(const cv::Rect& a, const cv::Rect& b) {
     double menor_area = static_cast<double>(std::min(a.area(), b.area()));
     return menor_area > 0.0 ? static_cast<double>(inter.area()) / menor_area : 0.0;
 }
- 
+
 class MotionDetectorCore {
 public:
     MotionDetectorCore(
@@ -214,9 +215,27 @@ public:
         bool retornar_frame = true
     ) {
         py::buffer_info buf = frame_py.request();
+        if (buf.ndim < 2 || buf.shape.size() < 2) {
+            throw std::invalid_argument("Frame invalido: esperado array 2D (H, W) ou 3D (H, W, C).");
+        }
         int h_orig = static_cast<int>(buf.shape[0]);
         int w_orig = static_cast<int>(buf.shape[1]);
-        int c_orig = (buf.ndim == 3) ? static_cast<int>(buf.shape[2]) : 1;
+        if (h_orig <= 0 || w_orig <= 0 || buf.ptr == nullptr) {
+            throw std::invalid_argument("Frame vazio ou ponteiro nulo.");
+        }
+
+        int c_orig = 1;
+        if (buf.ndim == 3) {
+            if (buf.shape.size() < 3) {
+                throw std::invalid_argument("Frame 3D sem dimensao de canais.");
+            }
+            c_orig = static_cast<int>(buf.shape[2]);
+            if (c_orig != 1 && c_orig != 3 && c_orig != 4) {
+                throw std::invalid_argument("Numero de canais nao suportado (esperado 1, 3 ou 4).");
+            }
+        } else if (buf.ndim > 3) {
+            throw std::invalid_argument("Frame com mais de 3 dimensoes nao e suportado.");
+        }
 
         int cv_type = (c_orig == 3) ? CV_8UC3 : (c_orig == 4 ? CV_8UC4 : CV_8UC1);
         cv::Mat img_orig(h_orig, w_orig, cv_type, buf.ptr);
@@ -533,6 +552,15 @@ public:
                     dets_associadas.insert(det_idx);
                     det_para_obj[det_idx] = obj_id;
                 }
+            }
+
+            if (buf_matriz_custo_.capacity() > static_cast<size_t>(std::max(32, n_dim * 3))) {
+                buf_matriz_custo_.resize(n_dim);
+                buf_matriz_custo_.shrink_to_fit();
+            }
+            if (buf_valido_.capacity() > static_cast<size_t>(std::max(32, n_dim * 3))) {
+                buf_valido_.resize(n_dim);
+                buf_valido_.shrink_to_fit();
             }
         }
 
@@ -883,9 +911,9 @@ private:
     void preparar_frame_em_buffer(const cv::Mat& img, cv::Mat& destino) const {
         if (largura_alvo_ > 0 && img.cols != largura_alvo_) {
             double proporcao = static_cast<double>(largura_alvo_) / static_cast<double>(img.cols);
-            int nova_largura = largura_alvo_ - (largura_alvo_ & 2);
+            int nova_largura = largura_alvo_ - (largura_alvo_ % 2);
             int nova_altura = std::max(2, static_cast<int>(std::round(img.rows * proporcao)));
-            nova_altura = nova_altura - (nova_altura & 2);
+            nova_altura = nova_altura - (nova_altura % 2);
             int interp = (nova_largura < img.cols) ? cv::INTER_AREA : cv::INTER_LINEAR;
             cv::resize(img, destino, cv::Size(nova_largura, nova_altura), 0.0, 0.0, interp);
             return;

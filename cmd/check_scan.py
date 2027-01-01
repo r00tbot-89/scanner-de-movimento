@@ -28,6 +28,7 @@ def _cor_presente_na_borda(
         return False
 
     # Amostra uma faixa fina ao redor do perímetro da caixa onde o contorno/retângulo é desenhado
+    m = max(2, int(margem_px))
     faixa_top = frame_bgr[max(0, y1 - 2) : min(h, y1 + 3), x1 : x2 + 1]
     faixa_bot = frame_bgr[max(0, y2 - 2) : min(h, y2 + 3), x1 : x2 + 1]
     faixa_esq = frame_bgr[y1 : y2 + 1, max(0, x1 - 2) : min(w, x1 + 3)]
@@ -74,8 +75,6 @@ def validar_video_vs_mapa(
     altura_video = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
 
     total_json = int(dados.get("total_quadros", len(quadros)))
-    if total_video > 0 and total_video != total_json:
-        erros.append(f"Total de quadros diverge: video={total_video} vs json={total_json}")
     if len(quadros) != total_json:
         erros.append(f"len(quadros)={len(quadros)} difere de total_quadros={total_json}")
 
@@ -127,6 +126,12 @@ def validar_video_vs_mapa(
 
     if total_video == 0 and quadros_lidos != total_json:
         erros.append(f"Quadros lidos no vídeo ({quadros_lidos}) != total_quadros no JSON ({total_json})")
+
+    if quadros_lidos != total_json:
+        erros.append(f"Quadros lidos no vídeo ({quadros_lidos}) != total_quadros no JSON ({total_json})")
+    elif total_video > 0 and abs(total_video - quadros_lidos) > 1:
+        # CAP_PROP_FRAME_COUNT pode ser estimativa em alguns MP4/AVI
+        metricas_avisos_meta = True
 
     if rotas_verificadas > 0:
         taxa_erro_visual = rotas_divergentes / rotas_verificadas

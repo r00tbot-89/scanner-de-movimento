@@ -3,9 +3,19 @@
 
 from __future__ import annotations
 
+import glob
 import os
 import subprocess
 import sys
+
+def _existe_modulo_motion_core(build_dir: str) -> bool:
+    if not os.path.isdir(build_dir):
+        return False
+    padroes = ("motion_core*.so", "motion_core*.pyd", "motion_core*.dylib")
+    for padrao in padroes:
+        if glob.glob(os.path.join(build_dir, padrao)):
+            return True
+    return False
 
 
 def main() -> int:
@@ -28,7 +38,13 @@ def main() -> int:
             check=True,
             stdout=sys.stderr,
         )
-
+    elif not _existe_modulo_motion_core(build_dir):
+        print(
+            f"Erro: SKIP_BUILD=1, mas não foi encontrado o módulo motion_core em '{build_dir}'.",
+            file=sys.stderr,
+        )
+        return 1
+        
     env = os.environ.copy()
     paths = [raiz, build_dir]
     if env.get("PYTHONPATH"):

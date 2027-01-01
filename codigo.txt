@@ -1,0 +1,101 @@
+   520	                    if (dist_sq > raio_gate_sq && iou < 0.25) {
+   521	                        continue;
+   522	                    }
+   523	
+   524	                    double dist = std::sqrt(dist_sq);
+   525	                    double dist_norm = dist * inv_sigma_pos;
+   526	                    double razao_area = std::max(det.area, obj.area_media_tracker) /
+   527	                                       std::max(1.0, std::min(det.area, obj.area_media_tracker));
+   528	                    double pen_area = std::min(1.5, 0.15 * std::log(razao_area));
+   529	
+   530	                    double pen_vel = 0.0;
+   531	                    if (obj.quadros_vistos >= 3) {
+   532	                        double vel_det_x = (det.cx - obj.cx) * inv_dt_gate;
+   533	                        double vel_det_y = (det.cy - obj.cy) * inv_dt_gate;
+   534	                        double diff_vel = std::hypot(vel_det_x - obj.vx_s, vel_det_y - obj.vy_s);
+   535	                        pen_vel = std::min(1.0, diff_vel / std::max(120.0, dist_max_assoc_ * fps_)) * 0.35;
+   536	                    }
+   537	
+   538	                    double custo = dist_norm * (1.0 - 0.50 * iou) + pen_area + pen_vel;
+   539	                    buf_matriz_custo_[i][j] = std::max(0.0, custo);
+   540	                    buf_valido_[i][j] = 1;
+   541	                }
+   542	            }
+   543	
+   544	            std::vector<int> par_obj_det = resolver_hungaro_buf(buf_matriz_custo_, n_dim);
+   545	            for (int i = 0; i < n_obj; ++i) {
+   546	                int j = par_obj_det[i];
+   547	                if (j >= 0 && j < n_det && buf_valido_[i][j]) {
+   548	                    int obj_id = ids_ativos[i];
+   549	                    size_t det_idx = static_cast<size_t>(j);
+   550	                    ids_associados.insert(obj_id);
+   551	                    dets_associadas.insert(det_idx);
+   552	                    det_para_obj[det_idx] = obj_id;
+   553	                }
+   554	            }
+   555	
+   556	            if (buf_matriz_custo_.capacity() > static_cast<size_t>(std::max(32, n_dim * 3))) {
+   557	                buf_matriz_custo_.resize(n_dim);
+   558	                buf_matriz_custo_.shrink_to_fit();
+   559	            }
+   560	            if (buf_valido_.capacity() > static_cast<size_t>(std::max(32, n_dim * 3))) {
+   561	                buf_valido_.resize(n_dim);
+   562	                buf_valido_.shrink_to_fit();
+   563	            }
+   564	
+   565	
+   566	        // 3. Atualização do Kalman 2D
+   567	        const double r_med = 18.0;
+   568	        for (const auto& kv : det_para_obj) {
+   569	            size_t det_idx = kv.first;
+   570	            int obj_id = kv.second;
+   571	            const auto& det = deteccoes[det_idx];
+   572	            auto& obj = objetos_ativos_.at(obj_id);
+   573	
+   574	            double dt_real = std::max(1.0 / fps_, tempo_seg - obj.ultimo_seg);
+   575	            double inov_x = det.cx - obj.pred_cx;
+   576	            double inov_y = det.cy - obj.pred_cy;
+   577	
+   578	            double razao_area_atual = det.area / std::max(1.0, obj.area_media_tracker);
+   579	            bool objeto_sumindo = (razao_area_atual < 0.55 && obj.quadros_vistos >= min_quadros_confirmacao_);
+   580	            bool em_confirmacao = (obj.quadros_vistos < min_quadros_confirmacao_);
+   581	
+   582	            double k_pos = obj.p_pos / (obj.p_pos + r_med);
+   583	            if (objeto_sumindo) {
+   584	                k_pos *= 0.35;
+   585	            }
+   586	
+   587	            double k_vel = 0.0;
+   588	            if (em_confirmacao) {
+   589	                k_vel = (k_pos * 0.15) / dt_real;
+   590	            } else if (!objeto_sumindo) {
+   591	                k_vel = (k_pos * 0.5) / dt_real;
+   592	            }
+   593	
+   594	            double novo_cx = obj.pred_cx + k_pos * inov_x;
+   595	            double novo_cy = obj.pred_cy + k_pos * inov_y;
+   596	
+   597	            if (objeto_sumindo) {
+   598	                obj.vx_s *= 0.65;
+   599	                obj.vy_s *= 0.65;
+   600	            } else {
+   601	                obj.vx_s += k_vel * inov_x;
+   602	                obj.vy_s += k_vel * inov_y;
+   603	            }
+   604	
+   605	            double vel_max = std::max(500.0, dist_max_assoc_ * fps_ * 1.5);
+   606	            double vel_norm = std::hypot(obj.vx_s, obj.vy_s);
+   607	            if (vel_norm > vel_max) {
+   608	                double escala = vel_max / vel_norm;
+   609	                obj.vx_s *= escala;
+   610	                obj.vy_s *= escala;
+   611	            }
+   612	
+   613	            double passo = std::hypot(novo_cx - obj.cx, novo_cy - obj.cy);
+   614	            obj.cx = novo_cx;
+   615	            obj.cy = novo_cy;
+   616	            obj.p_pos = (1.0 - k_pos) * obj.p_pos;
+   617	            obj.p_vel = std::max(10.0, obj.p_vel * (1.0 - 0.3 * k_pos));
+   618	
+   619	            obj.deslocamento_total_px += passo;
+   620	            obj.quadros_sem_ver = 0;

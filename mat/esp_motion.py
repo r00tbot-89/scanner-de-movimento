@@ -52,22 +52,43 @@ def contornar_caixa_separada(
     chanfro_px: int = 8,
 ) -> list[tuple[int, int]]:
     """Gera um contorno octogonal recortado nas bordas que encostam em outros objetos."""
-    x1 = max(0, int(caixa["x"]))
-    y1 = max(0, int(caixa["y"]))
-    x2 = min(max(0, largura_frame - 1), x1 + max(1, int(caixa["w"])))
-    y2 = min(max(0, altura_frame - 1), y1 + max(1, int(caixa["h"])))
+    orig_x1 = max(0, int(caixa["x"]))
+    orig_y1 = max(0, int(caixa["y"]))
+    orig_x2 = min(max(0, largura_frame - 1), orig_x1 + max(1, int(caixa["w"])))
+    orig_y2 = min(max(0, altura_frame - 1), orig_y1 + max(1, int(caixa["h"])))
+
+    x1, y1, x2, y2 = orig_x1, orig_y1, orig_x2, orig_y2
+    caixa_key = (
+        int(caixa["x"]),
+        int(caixa["y"]),
+        int(caixa["w"]),
+        int(caixa["h"]),
+    )
+    ja_ignorada = False
 
     # Recuo leve onde há colisão lateral/vertical para reforçar a separação visual
     for outra in outras_caixas:
-        if outra is caixa:
-            continue
-        ox1, oy1 = int(outra["x"]), int(outra["y"])
-        ox2, oy2 = ox1 + int(outra["w"]), oy1 + int(outra["h"])
-        inter_x = min(x2, ox2) - max(x1, ox1)
-        inter_y = min(y2, oy2) - max(y1, oy1)
+        outra_key = (
+            int(outra["x"]),
+            int(outra["y"]),
+            int(outra["w"]),
+            int(outra["h"]),
+        )
+        if outra is caixa or (not ja_ignorada and outra_key == caixa_key):
+            ja_ignorada = True
+            continue       
+
+        ox1 = int(outra["x"])
+        oy1 = int(outra["y"])
+        ox2 = ox1 + int(outra["w"])
+        oy2 = oy1 + int(outra["h"])
+
+
+        inter_x = min(orig_x2, ox2) - max(orig_x1, ox1)
+        inter_y = min(orig_y2, oy2) - max(orig_y1, oy1)
         if inter_x > 0 and inter_y > 0:
             if inter_x < inter_y:
-                if (x1 + x2) < (ox1 + ox2):
+                if (orig_x1 + orig_x2) < (ox1 + ox2):
                     x2 = max(x1 + 2, ox1 - 1)
                 else:
                     x1 = min(x2 - 2, ox2 + 1)
@@ -76,6 +97,13 @@ def contornar_caixa_separada(
                     y2 = max(y1 + 2, oy1 - 1)
                 else:
                     y1 = min(y2 - 2, oy2 + 1)
+
+
+    if x2 <= x1:
+        x2 = min(max(0, largura_frame - 1), x1 + 2)
+    if y2 <= y1:
+        y2 = min(max(0, altura_frame - 1), y1 + 2)
+
 
     w = max(2, x2 - x1)
     h = max(2, y2 - y1)

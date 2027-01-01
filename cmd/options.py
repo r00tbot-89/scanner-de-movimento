@@ -108,6 +108,10 @@ def parse_opcoes(argv: list[str] | None = None) -> OpcoesScan:
 
     linha_norm = args.linha_portal
     if linha_norm is not None and not (0.0 <= linha_norm <= 1.0):
+        print(
+            f"Aviso: --linha-portal ({linha_norm}) fora do intervalo [0.0, 1.0]; a ignorar.",
+            file=sys.stderr,
+        )
         linha_norm = None
 
     return OpcoesScan(

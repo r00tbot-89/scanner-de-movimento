@@ -1,6 +1,6 @@
 build/
-#__pycache__/
-#__init__.py
+__pycache__/
+__init__.py
 *.py[cod]
 *.so
 *.mp4
